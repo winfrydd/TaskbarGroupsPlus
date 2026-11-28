@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using TaskbarGroups.Editor;
 using TaskbarGroups.Model;
 
 namespace TaskbarGroups;
@@ -11,8 +12,8 @@ static class Launcher
     {
         if (!item.Exists)
         {
-            MessageBox.Show($"\"{item.DisplayName}\" can't be found:\n\n{item.FilePath}\n\nIt may have been moved or uninstalled. Edit the group to fix it.",
-                Paths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            DarkPrompt.Show(null, $"Can't find {item.DisplayName}",
+                $"{item.FilePath}\n\nIt was moved somewhere it couldn't be traced, or uninstalled. Edit the group to point it at the new place.", "OK");
             return false;
         }
 
@@ -43,8 +44,7 @@ static class Launcher
         catch (Exception ex)
         {
             Paths.LogError(ex, "Launching " + item.FilePath);
-            MessageBox.Show($"Couldn't open \"{item.DisplayName}\":\n\n{ex.Message}", Paths.AppName,
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            DarkPrompt.Show(null, $"Couldn't open {item.DisplayName}", ex.Message, "OK");
             return false;
         }
     }

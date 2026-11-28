@@ -54,10 +54,12 @@ sealed class GroupEditorForm : Form
     int dragFrom = -1;
     Point dragStart;
     string customColor;
+    Font? smallFont;
 
     public GroupEditorForm(Group? existing)
     {
         originalName = existing?.Name;
+        int found = existing != null ? Relocator.FixGroup(existing) : 0;
         work = existing?.Clone() ?? new Group();
         customColor = work.ColorString;
         groupImage = LoadGroupImage(existing);
@@ -82,6 +84,16 @@ sealed class GroupEditorForm : Form
 
         LoadValues();
         dirty = false;
+        if (found > 0) ShowInfo(found == 1 ? "Found 1 moved program and updated it." : $"Found {found} moved programs and updated them.");
+    }
+
+    /// <summary>A non-error note in the message line; the next message there is an error again.</summary>
+    void ShowInfo(string text)
+    {
+        lblError.ForeColor = Theme.Accent;
+        lblError.Text = text;
+        void Reset(object? s, EventArgs e) { lblError.ForeColor = Theme.Error; lblError.TextChanged -= Reset; }
+        lblError.TextChanged += Reset;
     }
 
     float S => DeviceDpi / 96f;
@@ -131,6 +143,7 @@ sealed class GroupEditorForm : Form
         list.DrawItem += DrawProgram;
         list.SelectedIndexChanged += (_, _) => ShowDetails();
         list.MouseDown += List_MouseDown;
+        list.DoubleClick += (_, _) => ChangeSelectedFile();
         list.MouseMove += List_MouseMove;
         list.DragEnter += List_DragOver;
         list.DragOver += List_DragOver;
@@ -155,8 +168,8 @@ sealed class GroupEditorForm : Form
         btnUp.Click += (_, _) => MoveSelected(-1);
         btnDown.Click += (_, _) => MoveSelected(1);
 
-        var tip = Theme.Label("Drag programs here from Explorer, the desktop or the Start menu. Drag to reorder. " +
-                              "In the popup, keys 1–9 open them in this order.", dim: true);
+        var tip = Theme.Label("Drag programs here from Explorer, the desktop or the Start menu. Drag to reorder, " +
+                              "double-click to change the file. Keys 1–9 open them in the popup.", dim: true);
         tip.AutoSize = false;
         tip.Location = new Point(20, 374);
         tip.Size = new Size(420, 38);
@@ -446,10 +459,10 @@ sealed class GroupEditorForm : Form
         var nameRect = new Rectangle(tx, r.Y + (int)(4 * s), r.Right - tx - (int)(8 * s), r.Height / 2);
         TextRenderer.DrawText(g, item.DisplayName, Font, nameRect, item.Exists ? Theme.Text : Theme.Error,
             TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.Bottom);
-        string sub = item.IsWindowsApp ? "Store app" : item.Exists ? item.FilePath : "Missing: " + item.FilePath;
-        using var small = new Font(Font.FontFamily, Font.Size * 0.85f);
+        string sub = item.IsWindowsApp ? "Store app" : item.Exists ? item.FilePath : "Missing (double-click to find it): " + item.FilePath;
+        smallFont ??= new Font(Font.FontFamily, Font.Size * 0.85f);
         var subRect = new Rectangle(tx, r.Y + r.Height / 2 + (int)(1 * s), nameRect.Width, r.Height / 2 - (int)(4 * s));
-        TextRenderer.DrawText(g, sub, small, subRect, Theme.Dim,
+        TextRenderer.DrawText(g, sub, smallFont, subRect, Theme.Dim,
             TextFormatFlags.PathEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.Top);
     }
 
@@ -466,10 +479,9 @@ sealed class GroupEditorForm : Form
         txtArgs.Text = item?.Arguments ?? "";
         txtDir.Text = item?.WorkingDirectory ?? "";
         chkAdmin.Checked = item?.RunAsAdmin ?? false;
-        lblTarget.Text = item == null ? "" : item.IsWindowsApp ? item.FilePath : item.FilePath;
+        lblTarget.Text = item?.FilePath ?? "";
 
-        bool isPlainFile = item != null && !item.IsWindowsApp && !item.IsFolder &&
-                           Path.GetExtension(item.FilePath).ToLowerInvariant() is not ".lnk" and not ".url";
+        bool isPlainFile = item != null && !item.IsWindowsApp && !item.IsFolder && !item.IsShortcutFile;
         txtDir.Enabled = btnDir.Enabled = isPlainFile;
         chkAdmin.Enabled = item != null && !item.IsWindowsApp && !item.IsFolder;
         loadingDetails = false;
@@ -523,6 +535,31 @@ sealed class GroupEditorForm : Form
         dirty = true;
         lblError.Text = "";
         RefreshList(first);
+    }
+
+    /// <summary>Double-click: point the selected program at another file, keeping its name and settings.</summary>
+    void ChangeSelectedFile()
+    {
+        if (SelectedItem is not { IsWindowsApp: false } item) return;
+        string? dir = Path.GetDirectoryName(item.FilePath);
+        while (dir != null && !Directory.Exists(dir)) dir = Path.GetDirectoryName(dir);   // nearest folder that still exists
+        using var d = new OpenFileDialog
+        {
+            Title = "Choose the new location of " + item.DisplayName,
+            DereferenceLinks = false,
+            FileName = Path.GetFileName(item.FilePath),
+            Filter = "Programs and shortcuts|*.exe;*.lnk;*.url;*.bat;*.cmd;*.ps1;*.msc;*.appref-ms|All files|*.*",
+            InitialDirectory = dir ?? "",
+        };
+        if (d.ShowDialog(this) != DialogResult.OK) return;
+        item.FilePath = d.FileName;
+        item.Target = "";
+        if (!item.IsShortcutFile) item.WorkingDirectory = Path.GetDirectoryName(d.FileName) ?? "";
+        if (listIcons.Remove(item, out var old)) old.Dispose();
+        dirty = true;
+        lblError.Text = "";
+        RefreshList(list.SelectedIndex);
+        ShowDetails();
     }
 
     void RemoveSelected()
@@ -609,11 +646,9 @@ sealed class GroupEditorForm : Form
         var newFolder = Group.ToFolderName(txtName.Text);
         if (originalName != null && newFolder != originalName)
         {
-            var ok = MessageBox.Show(this,
-                "Renaming a group breaks its current taskbar pin.\n\nAfter saving, unpin the old button and pin the new shortcut " +
-                "(Show shortcut → right-click → Pin to taskbar).\n\nRename anyway?",
-                "Rename group", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
-            if (ok != DialogResult.OK) return;
+            if (!DarkPrompt.Confirm(this, "Rename this group?",
+                    "Its current taskbar pin stops working. Afterwards, unpin the old button and pin the new shortcut.",
+                    "Cancel", "Rename")) return;
         }
 
         work.Name = newFolder;
@@ -634,10 +669,10 @@ sealed class GroupEditorForm : Form
         finally { UseWaitCursor = false; }
     }
 
+    /// <summary>Enter keeps the group; deleting takes a deliberate click.</summary>
     public static bool ConfirmDelete(IWin32Window owner, Group g) =>
-        MessageBox.Show(owner,
-            $"Delete the group \"{g.DisplayName}\"?\n\nIts files go to the Recycle Bin. If it's pinned to the taskbar, unpin it too.",
-            "Delete group", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
+        DarkPrompt.Show(owner, $"Delete \"{g.DisplayName}\"?",
+            "It goes to the Recycle Bin. Unpin its taskbar button too.", "Delete", "Keep") == 0;
 
     void DeleteGroup()
     {
@@ -662,9 +697,8 @@ sealed class GroupEditorForm : Form
     {
         if (dirty && DialogResult != DialogResult.OK && DialogResult != DialogResult.Abort)
         {
-            var r = MessageBox.Show(this, "Discard your changes to this group?", Paths.AppName,
-                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
-            if (r != DialogResult.Yes) { e.Cancel = true; DialogResult = DialogResult.None; return; }
+            if (DarkPrompt.Show(this, "Discard your changes?", "", "Discard", "Keep editing") != 0)
+            { e.Cancel = true; DialogResult = DialogResult.None; return; }
         }
         base.OnFormClosing(e);
     }
@@ -676,6 +710,7 @@ sealed class GroupEditorForm : Form
             foreach (var b in listIcons.Values) b.Dispose();
             groupImage.Dispose();
             iconMenu.Dispose();
+            smallFont?.Dispose();
         }
         base.Dispose(disposing);
     }

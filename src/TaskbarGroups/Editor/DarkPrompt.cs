@@ -64,13 +64,26 @@ sealed partial class DarkPrompt : Form
         return base.ProcessDialogKey(keyData);
     }
 
-    /// <summary>Returns the index of the clicked button, or -1 if closed.</summary>
-    public static int Show(IWin32Window owner, string heading, string body, params string[] buttons)
+    /// <summary>
+    /// Returns the index of the clicked button, or -1 if closed. Without an owner (popup, updater)
+    /// it opens centred on screen and on top, so the always-on-top popup can't hide it.
+    /// </summary>
+    public static int Show(IWin32Window? owner, string heading, string body, params string[] buttons)
     {
-        using var f = new DarkPrompt(heading, body, buttons);
+        using var f = new DarkPrompt(heading, body, buttons.Length > 0 ? buttons : ["OK"]);
+        if (owner == null)
+        {
+            f.StartPosition = FormStartPosition.CenterScreen;
+            f.TopMost = true;
+            f.ShowInTaskbar = true;   // reachable from the taskbar if it ends up behind something
+        }
         f.ShowDialog(owner);
         return f.Choice;
     }
+
+    /// <summary>Yes/no question; true only when the last (primary) button was clicked.</summary>
+    public static bool Confirm(IWin32Window? owner, string heading, string body, string no, string yes) =>
+        Show(owner, heading, body, no, yes) == 1;
 
     /// <summary>Up to <paramref name="max"/> bullet points from release notes, as plain text.</summary>
     public static string Highlights(string markdown, int max = 3)

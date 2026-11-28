@@ -23,6 +23,7 @@ sealed class MainForm : Form
     bool loading = true;
     readonly string? openOnStart;
 
+    readonly Font nameFont = new("Segoe UI Semibold", 10.5f);
     List<Group> groups = [];
     readonly Dictionary<string, (Bitmap image, Bitmap[] minis)> visuals = [];
 
@@ -169,6 +170,7 @@ sealed class MainForm : Form
         int mini = (int)(20 * S);
         foreach (var g in groups)
         {
+            Relocator.FixGroup(g);   // programs that were moved show up fixed instead of missing
             Bitmap img;
             try { img = File.Exists(g.ImageFile) ? Gfx.LoadBitmap(g.ImageFile) : Gfx.DefaultGroupImage(); }
             catch { img = Gfx.DefaultGroupImage(); }
@@ -220,8 +222,7 @@ sealed class MainForm : Form
         g.DrawImage(img, RectangleF.Inflate(tile, -8 * s, -8 * s));
 
         int tx = (int)(tile.Right + 14 * s);
-        using (var bold = new Font("Segoe UI Semibold", 10.5f))
-            TextRenderer.DrawText(g, grp.DisplayName, bold, new Point(tx, r.Y + (int)(8 * s)), Theme.Text, TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, grp.DisplayName, nameFont, new Point(tx, r.Y + (int)(8 * s)), Theme.Text, TextFormatFlags.NoPrefix);
 
         int mx = tx, my = r.Y + (int)(34 * s), mini = (int)(20 * s);
         foreach (var m in minis)
@@ -239,10 +240,9 @@ sealed class MainForm : Form
         using var f = new GroupEditorForm(null);
         if (f.ShowDialog(this) != DialogResult.OK) return;
         Reload(f.SavedName);
-        var answer = MessageBox.Show(this,
-            "Group saved.\n\nShow its shortcut now so you can pin it to the taskbar?\n(Right-click it → Pin to taskbar)",
-            Paths.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-        if (answer == DialogResult.Yes) ShowShortcut();
+        if (DarkPrompt.Confirm(this, "Group saved",
+                "Show its shortcut so you can pin it? Right-click it, then Pin to taskbar.", "Later", "Show shortcut"))
+            ShowShortcut();
     }
 
     void EditSelected()
@@ -266,7 +266,7 @@ sealed class MainForm : Form
         catch (Exception ex)
         {
             Paths.LogError(ex, "Show shortcut");
-            MessageBox.Show(this, ex.Message, Paths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            DarkPrompt.Show(this, "Couldn't show the shortcut", ex.Message, "OK");
         }
     }
 
@@ -282,12 +282,11 @@ sealed class MainForm : Form
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {
-            MessageBox.Show(this,
-                $"{Paths.AppName} keeps your groups next to the program, but it isn't allowed to write to:\n\n{Paths.AppDir}\n\n" +
-                "Move the whole folder somewhere you own, for example\n" +
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "TaskbarGroupsPlus") +
-                "\n\n(Program Files doesn't work without running as administrator.)",
-                Paths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            DarkPrompt.Show(this, "Can't save groups here",
+                $"Groups are kept next to the program, and this folder is read-only:\n{Paths.AppDir}\n\n" +
+                "Move the whole folder somewhere you own, like\n" +
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "TaskbarGroupsPlus"),
+                "OK");
         }
     }
 
@@ -363,10 +362,23 @@ sealed class MainForm : Form
             UseWaitCursor = false;
             btnUpdate.Enabled = true;
             btnUpdate.Text = $"Update to {r.Version.ToString(3)}";
-            MessageBox.Show(this, "The update couldn't be downloaded:\n\n" + ex.Message +
-                (r.PageUrl.Length > 0 ? "\n\nYou can get it manually from:\n" + r.PageUrl : ""),
-                Paths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            DarkPrompt.Show(this, "Couldn't download the update",
+                ex.Message + (r.PageUrl.Length > 0 ? "\n\nYou can get it from:\n" + r.PageUrl : ""), "OK");
         }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            foreach (var (image, minis) in visuals.Values)
+            {
+                image.Dispose();
+                foreach (var m in minis) m.Dispose();
+            }
+            nameFont.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     void DeleteSelected()
@@ -378,7 +390,7 @@ sealed class MainForm : Form
         catch (Exception ex)
         {
             Paths.LogError(ex, "Delete group");
-            MessageBox.Show(this, "Couldn't delete the group:\n\n" + ex.Message, Paths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            DarkPrompt.Show(this, "Couldn't delete the group", ex.Message, "OK");
         }
         Reload(null);
     }

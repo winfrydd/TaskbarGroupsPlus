@@ -22,12 +22,47 @@ sealed class PopupForm : Form
     readonly Rectangle[] cells;
     readonly Color back, hoverBack, pressBack, textColor;
     readonly Font? labelFont;
-    readonly ToolTip tip = new() { UseAnimation = false, UseFading = false };
-    readonly System.Windows.Forms.Timer tipTimer = new() { Interval = 450 };
+    // Created on first hover, not up front: every millisecond before the popup shows counts.
+    ToolTip? tip;
+    System.Windows.Forms.Timer? tipTimer;
     int hover = -1, keySel = -1, pressed = -1;
     bool menuOpen, closing;
 
-    public PopupForm(Group group, Point cursor, bool preview = false)
+    public sealed record Preloaded(Group? Group, Bitmap[]? Icons);
+
+    /// <summary>Icon size in pixels for this group on the monitor under the pointer.</summary>
+    static int IconPxFor(Group g, Point cursor) => (int)Math.Round(g.IconSize * Native.DpiAt(cursor) / 96.0);
+
+    /// <summary>
+    /// Loads the group and its cached icons. Runs on a worker thread while Windows Forms starts, so
+    /// it only reads files and GDI+ bitmaps (both fine off the UI thread); icons that aren't cached
+    /// yet are left to the UI thread, because shell icon extraction wants it. Never throws.
+    /// </summary>
+    public static Preloaded Preload(string name, Point cursor)
+    {
+        try
+        {
+            var g = Group.Load(name);
+            if (g == null || g.Items.Count == 0) return new(g, null);
+            int px = IconPxFor(g, cursor);
+            var icons = new Bitmap[g.Items.Count];
+            for (int i = 0; i < icons.Length; i++)
+            {
+                if (IconCache.TryGetCached(g, g.Items[i], px) is { } b) { icons[i] = b; continue; }
+                for (int j = 0; j < i; j++) icons[j].Dispose();
+                return new(g, null);
+            }
+            return new(g, icons);
+        }
+        catch (Exception ex)
+        {
+            Paths.LogError(ex, "Loading group " + name);
+            return new(null, null);
+        }
+    }
+
+    /// <param name="icons">Icons from <see cref="Preload"/> (same group, same pointer), or null to load them here.</param>
+    public PopupForm(Group group, Point cursor, bool preview = false, Bitmap[]? icons = null)
     {
         this.group = group;
         this.preview = preview;
@@ -35,7 +70,7 @@ sealed class PopupForm : Form
         int dpi = Native.DpiAt(cursor);
         s = dpi / 96f;
 
-        iconPx = (int)Math.Round(group.IconSize * s);
+        iconPx = IconPxFor(group, cursor);
         margin = (int)Math.Round(6 * s);
         if (group.ShowLabels)
         {
@@ -54,7 +89,8 @@ sealed class PopupForm : Form
 
         Timing.Mark("ctor");
         // Preview (unsaved group) never touches the disk cache.
-        icons = group.Items.Select(i => preview ? IconCache.Extract(i, iconPx) : IconCache.Get(group, i, iconPx)).ToArray();
+        this.icons = icons is { } pre && pre.Length == group.Items.Count ? pre
+            : group.Items.Select(i => preview ? IconCache.Extract(i, iconPx) : IconCache.Get(group, i, iconPx)).ToArray();
         Timing.Mark("icons");
         cells = new Rectangle[group.Items.Count];
         for (int i = 0; i < cells.Length; i++)
@@ -79,12 +115,13 @@ sealed class PopupForm : Form
         Text = group.DisplayName;
         if (group.Transparency > 0) Opacity = 1 - group.Transparency / 100.0;
 
+        Timing.Mark("style");
         var size = new Size(margin * 2 + cols * cellW, margin * 2 + rows * cellH);
         Bounds = Placement.Compute(cursor, size, (int)Math.Round(12 * s), preview);
+        Timing.Mark("placed");
 
         try { if (File.Exists(group.IconFile)) Icon = new Icon(group.IconFile); } catch { }
 
-        tipTimer.Tick += (_, _) => ShowTip();
         Timing.Mark("ctorDone");
     }
 
@@ -115,24 +152,44 @@ sealed class PopupForm : Form
         Native.SetForegroundWindow(Handle);
         Timing.Mark("shown");
         Timing.Flush();
-        // Once on screen, swap in a new icon for any shortcut that was changed since it was cached.
-        if (!preview) BeginInvoke(RefreshChangedIcons);
+        // Once on screen (so opening stays instant): find moved programs again and redraw icons of
+        // shortcuts that changed since they were cached.
+        if (!preview) BeginInvoke(CheckItems);
     }
 
-    void RefreshChangedIcons()
+    void CheckItems()
     {
+        bool save = false;
         for (int i = 0; i < icons.Length && !closing && !IsDisposed; i++)
         {
+            var item = group.Items[i];
             try
             {
-                var fresh = IconCache.RefreshIfChanged(group, group.Items[i], iconPx);
-                if (fresh == null) continue;
+                Bitmap? fresh;
+                if (!item.Exists)
+                {
+                    if (!Relocator.TryRelocate(group, item)) continue;
+                    save = true;
+                    fresh = IconCache.Get(group, item, iconPx);
+                }
+                else
+                {
+                    var link = item.IsShortcutFile ? ShellInfo.ReadLink(item.FilePath) : default;
+                    save |= Relocator.Remember(group, item, link.Target);
+                    fresh = IconCache.RefreshIfChanged(group, item, iconPx, link);
+                    if (fresh == null) continue;
+                }
                 var old = icons[i];
                 icons[i] = fresh;
                 old.Dispose();
                 InvalidateCell(i);
             }
-            catch (Exception ex) { Paths.LogError(ex, "Refreshing icon for " + group.Items[i].FilePath); }
+            catch (Exception ex) { Paths.LogError(ex, "Checking " + item.FilePath); }
+        }
+        if (save)
+        {
+            try { group.SaveXml(); }
+            catch (Exception ex) { Paths.LogError(ex, "Saving found programs for " + group.Name); }
         }
     }
 
@@ -196,26 +253,39 @@ sealed class PopupForm : Form
         InvalidateCell(hover);
         if (keySel != -1) { InvalidateCell(keySel); keySel = -1; }
 
-        tip.Hide(this);
-        tipTimer.Stop();
-        if (hover >= 0 && !group.ShowLabels) tipTimer.Start();
+        HideTip();
+        if (hover >= 0 && !group.ShowLabels)
+        {
+            if (tipTimer == null)
+            {
+                tipTimer = new() { Interval = 450 };
+                tipTimer.Tick += (_, _) => ShowTip();
+            }
+            tipTimer.Start();
+        }
     }
 
     void ShowTip()
     {
-        tipTimer.Stop();
+        tipTimer?.Stop();
         if (hover < 0 || menuOpen) return;
         var c = cells[hover];
         var item = group.Items[hover];
         var text = item.Exists ? item.DisplayName : item.DisplayName + " (missing)";
+        tip ??= new ToolTip { UseAnimation = false, UseFading = false };
         tip.Show(text, this, c.X, c.Bottom + (int)(2 * s), 3000);
+    }
+
+    void HideTip()
+    {
+        tipTimer?.Stop();
+        tip?.Hide(this);
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        tipTimer.Stop();
-        tip.Hide(this);
+        HideTip();
         InvalidateCell(hover);
         hover = -1;
     }
@@ -319,7 +389,12 @@ sealed class PopupForm : Form
     void Open(int i, bool keepOpen, bool asAdmin = false)
     {
         if (i < 0 || i >= group.Items.Count) return;
-        bool ok = Launcher.Launch(group.Items[i], asAdmin);
+        var item = group.Items[i];
+        if (!preview && !item.Exists && Relocator.TryRelocate(group, item))
+        {
+            try { group.SaveXml(); } catch (Exception ex) { Paths.LogError(ex, "Saving found program"); }
+        }
+        bool ok = Launcher.Launch(item, asAdmin);
         if (ok && !keepOpen) CloseNow();
     }
 
@@ -393,8 +468,8 @@ sealed class PopupForm : Form
         {
             foreach (var b in icons) b.Dispose();
             labelFont?.Dispose();
-            tip.Dispose();
-            tipTimer.Dispose();
+            tip?.Dispose();
+            tipTimer?.Dispose();
         }
         base.Dispose(disposing);
     }

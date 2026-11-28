@@ -367,3 +367,5 @@ dist/
 config/
 Shortcuts/
 error.log
+_upd/
+_reloc/

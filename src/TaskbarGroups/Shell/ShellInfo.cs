@@ -136,6 +136,55 @@ static class ShellInfo
         finally { Marshal.ReleaseComObject(link); }
     }
 
+    /// <summary>
+    /// Writes a hidden "tracking" link to <paramref name="path"/> (a file, folder or even another .lnk).
+    /// It is built from the item's shell ID, not its path, so for a .lnk it points at the shortcut
+    /// itself rather than at the program behind it. Windows stores NTFS link-tracking data in it,
+    /// which <see cref="ResolveTrackingLink"/> uses to find the item after it is moved or renamed.
+    /// </summary>
+    public static bool CreateTrackingLink(string path, string lnkPath)
+    {
+        if (SHParseDisplayName(path, IntPtr.Zero, out var pidl, 0, out _) != 0 || pidl == IntPtr.Zero) return false;
+        var link = (IShellLinkW)new CShellLink();
+        try
+        {
+            link.SetIDList(pidl);
+            ((IPersistFile)link).Save(lnkPath, true);
+            return true;
+        }
+        catch { return false; }
+        finally
+        {
+            Marshal.FreeCoTaskMem(pidl);
+            Marshal.ReleaseComObject(link);
+        }
+    }
+
+    /// <summary>Where a tracking link's item is now, or null if Windows can't find it. Never shows UI.</summary>
+    public static string? ResolveTrackingLink(string lnkPath, int timeoutMs = 3000)
+    {
+        var link = (IShellLinkW)new CShellLink();
+        IntPtr pidl = IntPtr.Zero;
+        try
+        {
+            ((IPersistFile)link).Load(lnkPath, 0);
+            const uint SLR_NO_UI = 0x1, SLR_NOUPDATE = 0x8, SLR_NOSEARCH = 0x10;
+            // Link tracking (object IDs) is fast and exact; the heuristic search can pick a wrong
+            // file with the same name, so it is left out.
+            link.Resolve(IntPtr.Zero, SLR_NO_UI | SLR_NOUPDATE | SLR_NOSEARCH | (uint)Math.Clamp(timeoutMs, 1, 0xFFFF) << 16);
+            link.GetIDList(out pidl);
+            if (pidl == IntPtr.Zero) return null;
+            var sb = new StringBuilder(1024);
+            return SHGetPathFromIDListW(pidl, sb) && sb.Length > 0 ? sb.ToString() : null;
+        }
+        catch { return null; }
+        finally
+        {
+            if (pidl != IntPtr.Zero) Marshal.FreeCoTaskMem(pidl);
+            Marshal.ReleaseComObject(link);
+        }
+    }
+
     /// <summary>AppUserModelID stored in a .lnk, or null.</summary>
     public static string? GetLinkAumid(string lnkPath)
     {
@@ -153,18 +202,25 @@ static class ShellInfo
         finally { Marshal.ReleaseComObject(link); }
     }
 
-    /// <summary>File holding a .lnk's custom icon (env vars expanded), or null if it has none.</summary>
-    public static string? GetLinkIconFile(string lnkPath)
+    /// <summary>
+    /// A .lnk's target and custom icon file (env vars expanded) in one read; either can be null.
+    /// Never resolves, so it is fast and doesn't touch the target.
+    /// </summary>
+    public static (string? Target, string? IconFile) ReadLink(string lnkPath)
     {
         var link = (IShellLinkW)new CShellLink();
         try
         {
             ((IPersistFile)link).Load(lnkPath, 0);
             var sb = new StringBuilder(1024);
+            link.GetPath(sb, sb.Capacity, IntPtr.Zero, 0x4 /* SLGP_RAWPATH */);
+            string? target = sb.Length > 0 ? Environment.ExpandEnvironmentVariables(sb.ToString()) : null;
+            sb.Clear();
             link.GetIconLocation(sb, sb.Capacity, out _);
-            return sb.Length > 0 ? Environment.ExpandEnvironmentVariables(sb.ToString()) : null;
+            string? icon = sb.Length > 0 ? Environment.ExpandEnvironmentVariables(sb.ToString()) : null;
+            return (target, icon);
         }
-        catch { return null; }
+        catch { return (null, null); }
         finally { Marshal.ReleaseComObject(link); }
     }
 

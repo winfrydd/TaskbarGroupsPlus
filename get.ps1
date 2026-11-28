@@ -92,6 +92,18 @@ try {
     $updating = Test-Path $exe
     Stop-Running
     New-Item -ItemType Directory -Force $InstallDir | Out-Null
+    # Remove program files the previous version listed in files.txt that this one no longer ships.
+    $oldList = Join-Path $InstallDir 'files.txt'
+    $newList = Join-Path $files 'files.txt'
+    if ((Test-Path $oldList) -and (Test-Path $newList)) {
+        $new = Get-Content $newList
+        foreach ($rel in Get-Content $oldList) {
+            if (-not $rel -or $rel -in $new -or [IO.Path]::IsPathRooted($rel) -or $rel -match '\.\.' -or
+                $rel -match '^(config|Shortcuts|backups|\.update)\\') { continue }
+            $p = Join-Path $InstallDir $rel
+            if (Test-Path $p -PathType Leaf) { Remove-Item $p -Force }
+        }
+    }
     Copy-Item (Join-Path $files '*') $InstallDir -Recurse -Force
     if ($updating) { Write-Host "Updated to $($rel.tag_name) in $InstallDir" }
     else { Write-Host "Installed $($rel.tag_name) to $InstallDir" }

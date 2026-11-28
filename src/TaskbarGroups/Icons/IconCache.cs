@@ -28,22 +28,34 @@ static class IconCache
     }
 
     /// <summary>
+    /// Like <see cref="Get"/> but only reads the cache, never asks the shell (safe on any thread).
+    /// Null when the icon isn't cached yet.
+    /// </summary>
+    public static Bitmap? TryGetCached(Group g, ShortcutItem item, int px)
+    {
+        if (!item.Exists) return Gfx.MissingIcon(px);
+        var file = PngFile(g, item, px);
+        try { return File.Exists(file) ? Gfx.LoadBitmap(file) : null; }
+        catch { return null; }
+    }
+
+    /// <summary>
     /// Returns a fresh icon if the shortcut (or what it points at) changed since the cached one was
     /// made, otherwise null. Runs after the popup is on screen, so it never slows down opening.
     /// </summary>
-    public static Bitmap? RefreshIfChanged(Group g, ShortcutItem item, int px)
+    /// <param name="link">The shortcut's target and icon file if the caller already read them.</param>
+    public static Bitmap? RefreshIfChanged(Group g, ShortcutItem item, int px, (string? Target, string? IconFile)? link = null)
     {
         if (!item.Exists) return null;
+        var stamp = Stamp(item, link);
         var stampFile = Path.ChangeExtension(PngFile(g, item, px), ".stamp");
-        string? old = null;
-        try { if (File.Exists(stampFile)) old = File.ReadAllText(stampFile); } catch { }
-        if (old == Stamp(item)) return null;
-        return ExtractAndStore(g, item, px);
+        try { if (File.Exists(stampFile) && File.ReadAllText(stampFile) == stamp) return null; } catch { }
+        return ExtractAndStore(g, item, px, stamp);
     }
 
-    static Bitmap ExtractAndStore(Group g, ShortcutItem item, int px)
+    static Bitmap ExtractAndStore(Group g, ShortcutItem item, int px, string? stamp = null)
     {
-        var stamp = Stamp(item);   // taken before extracting, so a change mid-way is caught next time
+        stamp ??= Stamp(item);   // taken before extracting, so a change mid-way is caught next time
         var bmp = Extract(item, px);
         var file = PngFile(g, item, px);
         try
@@ -63,17 +75,16 @@ static class IconCache
     /// for a shortcut, its custom icon file or else its target (an app update can change its icon).
     /// Store apps and folders get a constant stamp.
     /// </summary>
-    public static string Stamp(ShortcutItem item)
+    static string Stamp(ShortcutItem item, (string? Target, string? IconFile)? link = null)
     {
         if (item.IsWindowsApp || item.IsFolder) return "-";
-        var parts = new List<string> { Mtime(item.FilePath) };
+        var stamp = Mtime(item.FilePath);
         if (Path.GetExtension(item.FilePath).Equals(".lnk", StringComparison.OrdinalIgnoreCase))
         {
-            var icon = ShellInfo.GetLinkIconFile(item.FilePath);
-            var source = icon ?? ShellInfo.GetLinkTarget(item.FilePath);
-            if (source != null) parts.Add(source.ToLowerInvariant() + "@" + Mtime(source));
+            var (target, icon) = link ?? ShellInfo.ReadLink(item.FilePath);
+            if ((icon ?? target) is { } source) stamp += "|" + source.ToLowerInvariant() + "@" + Mtime(source);
         }
-        return string.Join("|", parts);
+        return stamp;
     }
 
     static string Mtime(string path)

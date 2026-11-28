@@ -19,6 +19,8 @@ foreach ($d in $out, $dist) { if (Test-Path $d) { Remove-Item $d -Recurse -Force
 if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 
 Copy-Item (Join-Path $repo 'LICENSE') (Join-Path $out 'LICENSE.txt')
+# files.txt lists the program files, so updates can remove ones a later version drops.
+& (Join-Path $repo 'write-manifest.ps1') $out
 New-Item -ItemType Directory $dist | Out-Null
 $zip = Join-Path $dist "TaskbarGroupsPlus-$Version.zip"
 Compress-Archive (Join-Path $out '*') $zip

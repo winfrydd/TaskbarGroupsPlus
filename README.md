@@ -51,7 +51,8 @@ In the popup:
 
 Optional. On first start it asks whether it may check GitHub for new versions. When one is
 out, an **Update** button appears: install it, skip that version, or ignore it. Your groups
-and pins are kept. That check is the app's only network request.
+and pins are kept, and if an update fails halfway the previous version is put back.
+That check is the app's only network request.
 
 ## Backup and new PC
 
@@ -67,7 +68,9 @@ To uninstall, unpin the buttons and delete the folder.
 - Rounded Windows 11 popup, keyboard control, right-click menu.
 - Names under icons, icon sizes, custom colours, live preview.
 - Per-program Run as administrator, arguments and start folder.
-- Drag to reorder. Missing programs are marked instead of crashing.
+- Drag to reorder. Moved or renamed programs are found again automatically; ones that
+  can't be traced are marked, and double-clicking them lets you point to the new file.
+- Change a shortcut's icon and the group picks it up by itself.
 - Fixed bugs: the icon cache was never built, icons collided, the popup used the wrong
   monitor, some colours crashed it, and the editor froze on a version check.
 - No third-party libraries. The popup opens in about 135 ms.

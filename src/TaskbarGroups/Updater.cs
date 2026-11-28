@@ -104,10 +104,54 @@ static class Updater
         });
     }
 
+    /// <summary>Lists the program files of a release; written by build-release.ps1 and install.ps1.</summary>
+    public const string ManifestName = "files.txt";
+
+    /// <summary>Folders and files in the program folder that belong to the user, never to a release.</summary>
+    static bool IsUserData(string rel)
+    {
+        string top = rel.Split(Path.DirectorySeparatorChar)[0];
+        return top.Equals("config", StringComparison.OrdinalIgnoreCase) ||
+               top.Equals("Shortcuts", StringComparison.OrdinalIgnoreCase) ||
+               top.Equals("backups", StringComparison.OrdinalIgnoreCase) ||
+               top.Equals(UpdateDirName, StringComparison.OrdinalIgnoreCase) ||
+               rel.Equals("error.log", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Program files the installed version owns: its files.txt, or for versions from before
+    /// files.txt existed, the program files a release can contain.
+    /// </summary>
+    static HashSet<string> InstalledFiles(string target)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var manifest = Path.Combine(target, ManifestName);
+        if (File.Exists(manifest))
+        {
+            foreach (var line in File.ReadAllLines(manifest))
+            {
+                var rel = line.Trim();
+                // Only plain relative paths inside the folder; never user data.
+                if (rel.Length == 0 || Path.IsPathRooted(rel) || rel.Split('\\', '/').Contains("..") || IsUserData(rel)) continue;
+                set.Add(rel);
+            }
+        }
+        else
+        {
+            foreach (var f in Directory.EnumerateFiles(target))
+                if (Path.GetExtension(f).ToLowerInvariant() is ".exe" or ".dll" or ".json" or ".pdb")
+                    set.Add(Path.GetFileName(f));
+        }
+        return set;
+    }
+
     /// <summary>Runs inside the downloaded copy: --apply-update &lt;target dir&gt; &lt;pid to wait for&gt;.</summary>
     public static int Apply(string target, string pidText)
     {
         string source = Paths.AppDir;
+        string rollback = Path.Combine(target, UpdateDirName, "rollback");
+        var backedUp = new List<string>();   // relative paths saved in rollback\
+        var added = new List<string>();      // files that didn't exist before
         try
         {
             if (int.TryParse(pidText, out int pid) && pid > 0)
@@ -117,31 +161,62 @@ static class Updater
                 { /* already gone, or not ours to wait for */ }
             }
 
-            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
-            {
-                string rel = Path.GetRelativePath(source, file);
-                string top = rel.Split(Path.DirectorySeparatorChar)[0];
-                if (top.Equals("config", StringComparison.OrdinalIgnoreCase) ||
-                    top.Equals("Shortcuts", StringComparison.OrdinalIgnoreCase) ||
-                    rel.Equals("error.log", StringComparison.OrdinalIgnoreCase)) continue;
+            var newFiles = Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories)
+                .Select(f => Path.GetRelativePath(source, f))
+                .Where(rel => !IsUserData(rel))
+                .ToList();
+            var stale = InstalledFiles(target).Except(newFiles, StringComparer.OrdinalIgnoreCase).ToList();
 
+            // 1. Save every file this update will replace or remove, so a failure can be undone.
+            if (Directory.Exists(rollback)) Directory.Delete(rollback, true);
+            foreach (var rel in newFiles.Concat(stale))
+            {
+                var existing = Path.Combine(target, rel);
+                if (!File.Exists(existing)) { if (newFiles.Contains(rel)) added.Add(rel); continue; }
+                var save = Path.Combine(rollback, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(save)!);
+                CopyWithRetry(existing, save);
+                backedUp.Add(rel);
+            }
+
+            // 2. Copy the new version in and remove what it no longer uses.
+            foreach (var rel in newFiles)
+            {
                 string dest = Path.Combine(target, rel);
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                CopyWithRetry(file, dest);
+                CopyWithRetry(Path.Combine(source, rel), dest);
             }
+            foreach (var rel in stale)
+                try { File.Delete(Path.Combine(target, rel)); } catch { /* harmless leftover */ }
 
             Process.Start(new ProcessStartInfo(Path.Combine(target, "TaskbarGroups.exe")) { UseShellExecute = false, WorkingDirectory = target });
             return 0;
         }
         catch (Exception ex)
         {
+            bool restored = Restore(target, rollback, backedUp, added);
             try { File.AppendAllText(Path.Combine(target, "error.log"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] Update: {ex}\r\n\r\n"); } catch { }
-            MessageBox.Show(
-                "The update couldn't be installed:\n\n" + ex.Message +
-                "\n\nYour groups are untouched. You can download the new version from GitHub and copy it over the old one.",
-                Paths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Application.SetColorMode(SystemColorMode.Dark);
+            Editor.DarkPrompt.Show(null, "The update couldn't be installed",
+                ex.Message + "\n\n" +
+                (restored ? "Nothing changed: the previous version is back, and your groups are untouched."
+                          : "Your groups are untouched, but some program files may be mixed. Download the newest version from GitHub and copy it over the old one."),
+                "OK");
+            if (restored)
+                try { Process.Start(new ProcessStartInfo(Path.Combine(target, "TaskbarGroups.exe")) { UseShellExecute = false, WorkingDirectory = target }); } catch { }
             return 1;
         }
+    }
+
+    /// <summary>Puts the saved files back and removes the ones the failed update added.</summary>
+    static bool Restore(string target, string rollback, List<string> backedUp, List<string> added)
+    {
+        bool ok = true;
+        foreach (var rel in backedUp)
+            try { CopyWithRetry(Path.Combine(rollback, rel), Path.Combine(target, rel)); } catch { ok = false; }
+        foreach (var rel in added)
+            try { File.Delete(Path.Combine(target, rel)); } catch { ok = false; }
+        return ok;
     }
 
     /// <summary>A popup that's open at that moment keeps the dll locked for a moment; wait for it.</summary>

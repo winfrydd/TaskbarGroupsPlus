@@ -52,6 +52,9 @@ static class Testing
             Check(GroupStore.ValidateName("x", null) != null, "rejects duplicate name (case-insensitive)");
             Check(GroupStore.ValidateName("bad/name", null) != null, "rejects special characters");
             Check(GroupStore.ValidateName("Games and stuff", null) == null, "accepts normal name");
+            Check(Group.Load(@"..\config") == null && Group.Load("..") == null && Group.Load("a/b") == null, "group names can't leave config\\");
+
+            RelocationTests(Check);
 
             Directory.Delete(back.Dir, true);
             File.Delete(back.ShortcutFile);
@@ -60,6 +63,61 @@ static class Testing
         catch (Exception ex) { log.Add("FAIL exception: " + ex); }
         File.WriteAllLines(outFile, log);
         return log.Any(l => l.StartsWith("FAIL")) ? 1 : 0;
+    }
+
+    /// <summary>Moves and renames a shortcut, its folder and a plain file, and checks the group follows.</summary>
+    static void RelocationTests(Action<bool, string> check)
+    {
+        string root = Path.Combine(Paths.AppDir, "_reloc");
+        if (Directory.Exists(root)) Directory.Delete(root, true);
+        var g = new Group { Name = "Selftest_Reloc" };
+        try
+        {
+            string proj = Path.Combine(root, "old", "Proj");
+            Directory.CreateDirectory(proj);
+            string notepad = Path.Combine(Environment.SystemDirectory, "notepad.exe");
+            string lnk = Path.Combine(proj, "App.lnk");
+            Shell.ShellInfo.CreateShortcut(lnk, notepad, "", proj, notepad, "Selftest.Reloc", "");
+            string file = Path.Combine(root, "old", "notes.txt");
+            File.WriteAllText(file, "x");
+
+            g.Items.Add(new ShortcutItem { FilePath = lnk, Name = "App", WorkingDirectory = Path.Combine(proj, "bin") });
+            g.Items.Add(new ShortcutItem { FilePath = file, Name = "Notes" });
+            GroupStore.Save(g, null, null);
+            check(g.Items[0].Target.Equals(notepad, StringComparison.OrdinalIgnoreCase), "remembers what a shortcut opens");
+
+            // 1. the folder holding the shortcut moves (like moving a project folder)
+            string moved = Path.Combine(root, "new", "deeper", "Proj");
+            Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+            Directory.Move(proj, moved);
+            var a = Group.Load(g.Name)!;
+            check(Relocator.FixGroup(a) == 1 && a.Items[0].FilePath == Path.Combine(moved, "App.lnk"), "finds a shortcut whose folder moved");
+            check(a.Items[0].WorkingDirectory == Path.Combine(moved, "bin"), "moves its Start-in folder along");
+            check(Group.Load(g.Name)!.Items[0].FilePath == a.Items[0].FilePath, "saves the found location");
+
+            // 2. the shortcut is renamed in place
+            File.Move(Path.Combine(moved, "App.lnk"), Path.Combine(moved, "App renamed.lnk"));
+            var b = Group.Load(g.Name)!;
+            check(Relocator.FixGroup(b) == 1 && Path.GetFileName(b.Items[0].FilePath) == "App renamed.lnk", "finds a renamed shortcut by what it opens");
+
+            // 3. a plain file is moved and renamed
+            string movedFile = Path.Combine(root, "new", "notes-2.txt");
+            File.Move(file, movedFile);
+            var c = Group.Load(g.Name)!;
+            check(Relocator.FixGroup(c) == 1 && c.Items[1].FilePath == movedFile, "finds a moved and renamed file");
+
+            // 4. something deleted stays missing (no wrong guesses)
+            File.Delete(movedFile);
+            var d = Group.Load(g.Name)!;
+            check(Relocator.FixGroup(d) == 0 && !d.Items[1].Exists, "a deleted file stays missing");
+        }
+        catch (Exception ex) { check(false, "relocation: " + ex.Message); }
+        finally
+        {
+            try { if (Directory.Exists(g.Dir)) Directory.Delete(g.Dir, true); } catch { }
+            try { if (File.Exists(g.ShortcutFile)) File.Delete(g.ShortcutFile); } catch { }
+            try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
+        }
     }
 
     /// <summary>--shot demo: groups made only of built-in Windows programs, for README screenshots.</summary>

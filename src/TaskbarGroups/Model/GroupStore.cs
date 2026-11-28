@@ -55,6 +55,8 @@ static class GroupStore
             IcoWriter.Save(img, g.IconFile);
         }
 
+        foreach (var item in g.Items) Relocator.Remember(g, item);
+        Relocator.Prune(g);
         g.SaveXml();
         IconCache.Rebuild(g);
         WriteShortcut(g);

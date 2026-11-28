@@ -15,6 +15,8 @@ sealed class ShortcutItem
     public string Arguments = "";
     public string WorkingDirectory = "";
     public bool RunAsAdmin;
+    /// <summary>For a .lnk item: what the shortcut opened when last seen. Used to find it again after a rename.</summary>
+    public string Target = "";
 
     public string DisplayName => Name.Trim().Length > 0 ? Name.Trim() : DefaultName(FilePath, IsWindowsApp);
 
@@ -25,12 +27,15 @@ sealed class ShortcutItem
     /// <summary>Shell parsing name used for icons and launching.</summary>
     public string ShellPath => IsWindowsApp ? @"shell:AppsFolder\" + FilePath : FilePath;
 
+    public bool IsShortcutFile => !IsWindowsApp &&
+        Path.GetExtension(FilePath).ToLowerInvariant() is ".lnk" or ".url";
+
+    /// <summary>Stable id for this item's path; names its cached icons and its tracking link.</summary>
+    public string Key => Convert.ToHexString(
+        SHA1.HashData(Encoding.UTF8.GetBytes(FilePath.ToLowerInvariant() + "|" + IsWindowsApp)), 0, 8);
+
     /// <summary>Unique per target (two different "launcher.exe" files no longer share a cached icon).</summary>
-    public string IconKey(int px)
-    {
-        var bytes = SHA1.HashData(Encoding.UTF8.GetBytes(FilePath.ToLowerInvariant() + "|" + IsWindowsApp));
-        return Convert.ToHexString(bytes, 0, 8) + "_" + px;
-    }
+    public string IconKey(int px) => Key + "_" + px;
 
     public static string DefaultName(string path, bool isApp)
     {
@@ -97,8 +102,14 @@ sealed class Group
         }
     }
 
+    /// <summary>A folder name that stays inside config\ (pins and --edit pass it on the command line).</summary>
+    public static bool IsSafeFolderName(string folderName) =>
+        folderName.Length > 0 && folderName.Trim('.').Length > 0 &&
+        folderName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+
     public static Group? Load(string folderName)
     {
+        if (!IsSafeFolderName(folderName)) return null;
         var file = Path.Combine(Paths.GroupDir(folderName), "ObjectData.xml");
         if (!File.Exists(file)) return null;
 
@@ -131,6 +142,7 @@ sealed class Group
                 Arguments = S(e, "Arguments"),
                 WorkingDirectory = S(e, "WorkingDirectory"),
                 RunAsAdmin = B(e, "RunAsAdmin", false),
+                Target = S(e, "Target"),
             });
         }
         return g;
@@ -153,7 +165,9 @@ sealed class Group
                         new XElement("FilePath", i.FilePath),
                         new XElement("isWindowsApp", Bool(i.IsWindowsApp)),
                         new XElement("name", i.Name),
-                        new XElement("RunAsAdmin", Bool(i.RunAsAdmin))))),
+                        new XElement("RunAsAdmin", Bool(i.RunAsAdmin)),
+                        // Extra element; the original app's XmlSerializer ignores it.
+                        i.Target.Length > 0 ? new XElement("Target", i.Target) : null))),
                 new XElement("Width", Columns.ToString(CultureInfo.InvariantCulture)),
                 new XElement("Opacity", Transparency.ToString(CultureInfo.InvariantCulture)),
                 new XElement("ShowLabels", Bool(ShowLabels)),

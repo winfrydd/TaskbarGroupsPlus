@@ -17,6 +17,19 @@ $dotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
 if (-not (Test-Path $dotnet)) { $dotnet = 'dotnet' }
 $out = Join-Path $repo 'publish'
 
+# Deletes program files listed in the installed files.txt that the new build no longer has.
+function Remove-Stale([string]$Target, [string]$NewDir) {
+    $old = Join-Path $Target 'files.txt'
+    if (-not (Test-Path $old)) { return }
+    $new = Get-Content (Join-Path $NewDir 'files.txt')
+    foreach ($rel in Get-Content $old) {
+        if (-not $rel -or $rel -in $new -or [IO.Path]::IsPathRooted($rel) -or $rel -match '\.\.' -or
+            $rel -match '^(config|Shortcuts|backups|\.update)\\') { continue }
+        $p = Join-Path $Target $rel
+        if (Test-Path $p -PathType Leaf) { Remove-Item $p -Force }
+    }
+}
+
 Write-Host "Building..."
 & $dotnet publish (Join-Path $repo 'src\TaskbarGroups') -c Release -o $out -v q --nologo
 if ($LASTEXITCODE -ne 0) { throw "Build failed" }
@@ -46,5 +59,9 @@ foreach ($o in $obsolete) {
     if (Test-Path $p) { Remove-Item $p -Recurse -Force }
 }
 
-Copy-Item (Join-Path $out '*') $Target -Force
+Copy-Item (Join-Path $repo 'LICENSE') (Join-Path $out 'LICENSE.txt')
+& (Join-Path $repo 'write-manifest.ps1') $out
+Remove-Stale -Target $Target -NewDir $out
+Copy-Item (Join-Path $out '*') $Target -Recurse -Force
+Remove-Item $out -Recurse -Force
 Write-Host "Installed to $Target"
