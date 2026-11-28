@@ -36,9 +36,14 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           $tag = $env:TAG
+          $zip = (Get-Item dist/*.zip).FullName
+          # SHA-256 checksum next to the zip, so a download can be verified.
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -Encoding ascii
           $notes = "docs/release-notes/$tag.md"
+          $title = "Taskbar Groups+ $($tag.TrimStart('v'))"
           if (Test-Path $notes) {
-            gh release create $tag (Get-Item dist/*.zip).FullName --title "Taskbar Groups+ $($tag.TrimStart('v'))" --notes-file $notes
+            gh release create $tag $zip "$zip.sha256" --title $title --notes-file $notes
           } else {
-            gh release create $tag (Get-Item dist/*.zip).FullName --title "Taskbar Groups+ $($tag.TrimStart('v'))" --generate-notes
+            gh release create $tag $zip "$zip.sha256" --title $title --generate-notes
           }
