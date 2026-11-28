@@ -115,6 +115,25 @@ sealed class PopupForm : Form
         Native.SetForegroundWindow(Handle);
         Timing.Mark("shown");
         Timing.Flush();
+        // Once on screen, swap in a new icon for any shortcut that was changed since it was cached.
+        if (!preview) BeginInvoke(RefreshChangedIcons);
+    }
+
+    void RefreshChangedIcons()
+    {
+        for (int i = 0; i < icons.Length && !closing && !IsDisposed; i++)
+        {
+            try
+            {
+                var fresh = IconCache.RefreshIfChanged(group, group.Items[i], iconPx);
+                if (fresh == null) continue;
+                var old = icons[i];
+                icons[i] = fresh;
+                old.Dispose();
+                InvalidateCell(i);
+            }
+            catch (Exception ex) { Paths.LogError(ex, "Refreshing icon for " + group.Items[i].FilePath); }
+        }
     }
 
     // ---------------- painting ----------------

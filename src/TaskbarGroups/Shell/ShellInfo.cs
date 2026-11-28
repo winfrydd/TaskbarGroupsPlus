@@ -136,6 +136,38 @@ static class ShellInfo
         finally { Marshal.ReleaseComObject(link); }
     }
 
+    /// <summary>AppUserModelID stored in a .lnk, or null.</summary>
+    public static string? GetLinkAumid(string lnkPath)
+    {
+        var link = (IShellLinkW)new CShellLink();
+        try
+        {
+            ((IPersistFile)link).Load(lnkPath, 0);
+            var key = PKEY_AppUserModel_ID;
+            ((IPropertyStore)link).GetValue(ref key, out var pv);
+            if (pv.vt != 31 /* VT_LPWSTR */ || pv.p == IntPtr.Zero) return null;
+            try { return Marshal.PtrToStringUni(pv.p); }
+            finally { Marshal.FreeCoTaskMem(pv.p); }
+        }
+        catch { return null; }
+        finally { Marshal.ReleaseComObject(link); }
+    }
+
+    /// <summary>File holding a .lnk's custom icon (env vars expanded), or null if it has none.</summary>
+    public static string? GetLinkIconFile(string lnkPath)
+    {
+        var link = (IShellLinkW)new CShellLink();
+        try
+        {
+            ((IPersistFile)link).Load(lnkPath, 0);
+            var sb = new StringBuilder(1024);
+            link.GetIconLocation(sb, sb.Capacity, out _);
+            return sb.Length > 0 ? Environment.ExpandEnvironmentVariables(sb.ToString()) : null;
+        }
+        catch { return null; }
+        finally { Marshal.ReleaseComObject(link); }
+    }
+
     /// <summary>
     /// Items dropped from Explorer, the desktop or the Start menu. Store apps from Start have no file
     /// path; they come back as (AppUserModelID, isApp: true).

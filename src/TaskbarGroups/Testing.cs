@@ -8,7 +8,7 @@ using TaskbarGroups.Popup;
 namespace TaskbarGroups;
 
 /// <summary>
-/// Developer screenshots: TaskbarGroups.exe --shot (popup|group) &lt;name&gt; &lt;out.png&gt;
+/// Developer screenshots: TaskbarGroups.exe --shot (popup|livepopup|group) &lt;name&gt; &lt;out.png&gt;
 ///                                         --shot (editor|new) &lt;out.png&gt;
 /// Renders the real window off to the side of the user's work and saves what it looks like.
 /// </summary>
@@ -35,10 +35,9 @@ static class Testing
             Check(File.Exists(Path.Combine(g.Dir, "ObjectData.xml")), "writes ObjectData.xml");
             Check(File.Exists(g.IconFile) && new FileInfo(g.IconFile).Length > 1000, "writes multi-size GroupIcon.ico");
             Check(File.Exists(g.ShortcutFile), "writes taskbar shortcut " + Path.GetFileName(g.ShortcutFile));
-            var lnkText = System.Text.Encoding.Unicode.GetString(File.ReadAllBytes(g.ShortcutFile));
-            Check(lnkText.Contains(g.Aumid), "shortcut carries AppUserModelID " + g.Aumid);
+            Check(Shell.ShellInfo.GetLinkAumid(g.ShortcutFile) == g.Aumid,"shortcut carries AppUserModelID " + g.Aumid);
             Check(string.Equals(Shell.ShellInfo.GetLinkTarget(g.ShortcutFile), Paths.ExePath, StringComparison.OrdinalIgnoreCase), "shortcut targets this exe");
-            int cached = Directory.Exists(g.IconCacheDir) ? Directory.GetFiles(g.IconCacheDir).Length : 0;
+            int cached = Directory.Exists(g.IconCacheDir) ? Directory.GetFiles(g.IconCacheDir, "*.png").Length : 0;
             Check(cached == g.Items.Count - 1, $"icon cache prebuilt ({cached} files, missing item skipped)");
 
             var back = Group.Load("Selftest_Group")!;
@@ -105,6 +104,7 @@ static class Testing
         Form form = a[0] switch
         {
             "popup" => new PopupForm(Group.Load(a[1])!, pt, preview: true),
+            "livepopup" => new PopupForm(Group.Load(a[1])!, pt),   // uses the icon cache like a real click
             "group" => new GroupEditorForm(Group.Load(a[1])),
             "new" => new GroupEditorForm(null),
             "update" => new DarkPrompt("Version 1.1.0 is available",
